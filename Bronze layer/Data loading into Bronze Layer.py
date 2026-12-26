@@ -4,7 +4,7 @@ Bronze Layer - Data Ingestion
 Loads the five Yelp JSONL datasets (Business, Review, User, Tip, and Check-in)
 into SQL Server Bronze tables using Python, PyODBC, and batch processing.
 
-Implements a reusable full-load process with data transformation,
+Implements a reusable incremental-load process with data transformation,
 batch insertion, transaction handling, and error management.
 """
 
@@ -50,7 +50,7 @@ def transform_business(record):
         record["name"],
         record["address"],
         record["city"],
-        record["state"],
+        record["state"],                
         record["postal_code"],
         record["latitude"],
         record["longitude"],
