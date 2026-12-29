@@ -40,27 +40,41 @@ BEGIN
         @TotalInserted BIGINT,
         @FromRow BIGINT ;
 
-        --Creating Indexes
-        CREATE INDEX IX_Bronze_Business_ID
-        ON bronze.review(business_id);
-
-        CREATE INDEX IX_Silver_Business_ID
-        ON silver.review(business_id);
-
-        CREATE INDEX IX_Bronze_User_ID
-        ON bronze.[user](user_id);
-
-        CREATE INDEX IX_Silver_User_ID
-        ON silver.[user](user_id);
-
-        CREATE INDEX IX_Silver_Review_ID
-        ON silver.review(review_id);
-
-        CREATE INDEX IX_Bronze_Review_ID
-        ON bronze.review(review_id);
-
 
     BEGIN TRY
+
+        -- Creating Indexes
+        
+        IF NOT EXISTS (SELECT 1 FROM sys.indexes
+                        WHERE name = 'IX_Silver_Business_Key'
+                            AND object_id = OBJECT_ID('silver.business'))
+            CREATE INDEX IX_Silver_Business_Key ON silver.business (business_id);
+
+        IF NOT EXISTS (SELECT 1 FROM sys.indexes
+                        WHERE name = 'IX_Silver_User_ID'
+                            AND object_id = OBJECT_ID('silver.[user]'))
+            CREATE INDEX IX_Silver_User_ID ON silver.[user] (user_id);
+
+        IF NOT EXISTS (SELECT 1 FROM sys.indexes
+                        WHERE name = 'IX_Silver_Review_ID'
+                            AND object_id = OBJECT_ID('silver.review'))
+            CREATE INDEX IX_Silver_Review_ID ON silver.review (review_id);
+
+        IF NOT EXISTS (SELECT 1 FROM sys.indexes
+                        WHERE name = 'IX_Silver_Checkin_Key'
+                            AND object_id = OBJECT_ID('silver.checkin'))
+            CREATE INDEX IX_Silver_Checkin_Key ON silver.checkin (business_id);
+
+        IF NOT EXISTS (SELECT 1 FROM sys.indexes
+                        WHERE name = 'IX_Silver_Hours_Key'
+                            AND object_id = OBJECT_ID('silver.hours'))
+            CREATE INDEX IX_Silver_Hours_Key ON silver.hours (business_id, [day]);
+
+        IF NOT EXISTS (SELECT 1 FROM sys.indexes
+                        WHERE name = 'IX_Silver_Categories_Key'
+                            AND object_id = OBJECT_ID('silver.categories'))
+            CREATE INDEX IX_Silver_Categories_Key ON silver.categories (business_id, category);
+
 
         SET @batch_start_time = GETDATE();
 
@@ -87,7 +101,11 @@ BEGIN
             ROW_NUMBER() OVER (ORDER BY b.business_id) AS rn,
             b.business_id,
             TRIM(b.name) AS name,
-            b.address, b.city, b.state, b.postal_code,
+            CASE
+                WHEN b.address IS NULL OR b.address NOT LIKE '%[A-Za-z]%' THEN 'n/a'
+                ELSE b.address
+            END AS address,
+            b.city, b.state, b.postal_code,
             b.latitude, b.longitude, b.stars, b.review_count, b.is_open,
             TRY_CAST(JSON_VALUE(
                 CASE WHEN ISJSON(b.attributes) = 1 THEN b.attributes ELSE N'{}' END,
@@ -154,7 +172,7 @@ BEGIN
             u.user_id,
             TRIM(u.name) AS name,
             u.review_count,
-            TRY_CONVERT(DATETIME2(0), u.yelping_since) AS yelping_since,
+            u.yelping_since ,
             u.useful, u.funny, u.cool, u.fans, u.average_stars,
             u.compliment_hot, u.compliment_more, u.compliment_profile,
             u.compliment_cute, u.compliment_list, u.compliment_note,
@@ -472,82 +490,60 @@ BEGIN
         SET @BatchSize = 10000;
         SET @RowsInserted = 1;
         SET @TotalInserted = 0;
+        SET @FromRow = 1;
 
         PRINT '>> Loading silver.categories';
 
+        -- Step 1: split once, remove duplicates, keep only new rows
+        ;WITH SourceRows AS
+        (
+            SELECT DISTINCT
+                b.business_id,
+                TRIM(REPLACE(c.value, '"', '')) AS category
+            FROM bronze.business b
+            CROSS APPLY STRING_SPLIT(b.categories, ',') c
+            WHERE NULLIF(TRIM(REPLACE(c.value, '"', '')), '') IS NOT NULL
+        )
+        SELECT
+            ROW_NUMBER() OVER (ORDER BY r.business_id, r.category) AS rn,
+            r.business_id,
+            r.category
+        INTO #categories
+        FROM SourceRows r
+        WHERE NOT EXISTS
+            (SELECT 1 FROM silver.categories s
+             WHERE s.business_id = r.business_id AND s.category = r.category);
+
+        CREATE UNIQUE CLUSTERED INDEX ix_tmp_categories ON #categories (rn);
+
+        -- Step 2: insert in batches
         WHILE @RowsInserted > 0
         BEGIN
-
             BEGIN TRANSACTION;
 
-            ;WITH SourceRows AS
-            (
-                
-                SELECT 
-                business_id,
-                TRIM(REPLACE(c.value,'"',''))AS category,
-                ROW_NUMBER() OVER (PARTITION BY business_id, TRIM(REPLACE(c.value,'"',''))
-                ORDER BY (SELECT NULL)) as rn
-                FROM bronze.business b
-                CROSS APPLY STRING_SPLIT(b.categories,',') c
-                WHERE NULLIF(TRIM(REPLACE(c.value,'"','')),'') IS NOT NULL
-            ),
-
-            Batch AS
-            (
-                SELECT TOP (@BatchSize)
-                    c.business_id,
-                    c.category
-
-                FROM SourceRows c
-
-                WHERE c.rn=1
-
-                AND NOT EXISTS
-                (
-                    SELECT 1
-                    FROM silver.categories s
-
-                    WHERE s.business_id = c.business_id
-                      AND s.category = c.category
-                )
-
-                ORDER BY
-                    c.business_id,
-                    c.category
-            )
-
-            INSERT INTO silver.categories
-            (
-                business_id,
-                category
-            )
-            SELECT
-                business_id,
-                category
-            FROM Batch;
+            INSERT INTO silver.categories (business_id, category)
+            SELECT business_id, category
+            FROM #categories
+            WHERE rn >= @FromRow AND rn < @FromRow + @BatchSize;
 
             SET @RowsInserted = @@ROWCOUNT;
 
             COMMIT TRANSACTION;
 
             SET @TotalInserted += @RowsInserted;
+            SET @FromRow += @BatchSize;
 
             IF @RowsInserted > 0
-                PRINT 'Categories batch inserted: '
-                    + CAST(@RowsInserted AS NVARCHAR(20));
-
+                PRINT 'Categories batch inserted: ' + CAST(@RowsInserted AS NVARCHAR(20));
         END;
+
+        DROP TABLE #categories;
 
         SET @end_time = GETDATE();
 
-        PRINT 'Categories total inserted: '
-            + CAST(@TotalInserted AS NVARCHAR(20));
-
+        PRINT 'Categories total inserted: ' + CAST(@TotalInserted AS NVARCHAR(20));
         PRINT 'Categories load duration: '
-            + CAST(DATEDIFF(SECOND, @start_time, @end_time) AS NVARCHAR(20))
-            + ' seconds';
-
+            + CAST(DATEDIFF(SECOND, @start_time, @end_time) AS NVARCHAR(20)) + ' seconds';
         PRINT '------------------------------------------------';
 
 

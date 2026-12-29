@@ -56,7 +56,7 @@ CREATE TABLE silver.review (
     funny INT,
     cool INT,
     text NVARCHAR(MAX),
-    [date] NVARCHAR(50),
+    [date] DATETIME2(0),
     dwh_create_date DATETIME2 DEFAULT GETDATE()
 );
 GO
@@ -71,7 +71,7 @@ CREATE TABLE silver.tip (
     user_id NVARCHAR(22),
     business_id NVARCHAR(22),
     text NVARCHAR(MAX),
-    [date] NVARCHAR(50),
+    [date] DATETIME2(0),
     compliment_count INT,
     dwh_create_date DATETIME2 DEFAULT GETDATE()
 );
@@ -86,7 +86,7 @@ CREATE TABLE silver.[user] (
     user_id NVARCHAR(22),
     name NVARCHAR(255),
     review_count INT,
-    yelping_since NVARCHAR(50),
+    yelping_since DATETIME2(0),
     useful INT,
     funny INT,
     cool INT,
